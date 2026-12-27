@@ -1,0 +1,117 @@
+.hero-layout {
+  width: 100%;
+  min-height: 100vh;
+  display: grid;
+  grid-template-rows: auto 1fr auto;
+  padding: 20px 28px;
+}
+
+.hero-topbar {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 16px;
+  flex-wrap: wrap;
+}
+
+.hero-logo-mark {
+  display: inline-flex;
+  align-items: center;
+  gap: 10px;
+  color: var(--white);
+  font-weight: 700;
+  font-size: 1.05rem;
+  letter-spacing: 0.02em;
+}
+
+.hero-logo-dot {
+  width: 12px;
+  height: 12px;
+  border-radius: 999px;
+  background: var(--leaf);
+  box-shadow: 0 0 0 4px rgba(67, 182, 73, 0.25);
+}
+
+.hero-actions {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+
+.hero-user {
+  color: var(--mint);
+  font-weight: 600;
+  margin-right: 4px;
+}
+
+.hero-outline {
+  padding: 11px 22px;
+  border-radius: 6px;
+  font-weight: 600;
+  background: rgba(255, 255, 255, 0.14);
+  color: var(--white);
+  border: 1.5px solid rgba(255, 255, 255, 0.65);
+  backdrop-filter: blur(4px);
+}
+
+.hero-outline:hover {
+  background: rgba(255, 255, 255, 0.25);
+}
+
+.brand {
+  align-self: center;
+  justify-self: center;
+  text-align: center;
+  color: var(--white);
+  padding: 24px 0;
+}
+
+.brand h1 {
+  font-size: clamp(3.4rem, 12vw, 8.2rem);
+  font-weight: 800;
+  font-style: italic;
+  line-height: 1;
+  text-shadow: 0 4px 28px rgba(0, 0, 0, 0.45);
+}
+
+.brand p {
+  font-size: clamp(1.05rem, 2.8vw, 1.65rem);
+  margin: 14px 0 32px;
+  color: var(--mint);
+}
+
+.hero-cta {
+  display: flex;
+  justify-content: center;
+  gap: 12px;
+}
+
+.hero-footer {
+  display: flex;
+  justify-content: center;
+  align-items: center;
+  gap: 12px;
+  flex-wrap: wrap;
+  padding: 10px 0 4px;
+}
+
+.hero-footer-label {
+  color: rgba(238, 248, 239, 0.8);
+  font-size: 0.9rem;
+}
+
+.hero-portal-link {
+  background: rgba(15, 61, 42, 0.72);
+  color: var(--mint);
+  border: 1px solid rgba(67, 182, 73, 0.5);
+  padding: 7px 14px;
+  border-radius: 999px;
+  font-size: 0.88rem;
+  font-weight: 600;
+}
+
+.hero-portal-link:hover {
+  background: var(--forest);
+  border-color: var(--leaf);
+}

@@ -1,0 +1,22 @@
+{
+  "name": "dellivery",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "dev": "concurrently \"node src/Backend/server.js\" \"vite\"",
+    "build": "vite build",
+    "test": "node --test tests/run.test.js",
+    "start": "node src/Backend/server.js"
+  },
+  "dependencies": {
+    "express": "^4.22.3",
+    "nodemailer": "^6.10.1",
+    "react": "^18.3.1",
+    "react-dom": "^18.3.1"
+  },
+  "devDependencies": {
+    "@vitejs/plugin-react": "^6.4.0",
+    "concurrently": "^9.2.5",
+    "vite": "^8.4.6"
+  }
+}

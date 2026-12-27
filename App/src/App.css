@@ -1,0 +1,23 @@
+.hero {
+  min-height: 100vh;
+  display: grid;
+  place-items: center;
+  padding: 24px;
+  background:
+    linear-gradient(rgba(8, 40, 26, 0.55), rgba(8, 40, 26, 0.7)),
+    url('./assets/bg.png') center / cover no-repeat;
+}
+
+button { font: inherit; cursor: pointer; border: 0; }
+button:disabled { opacity: 0.6; cursor: wait; }
+button:focus-visible, input:focus-visible { outline: 3px solid #9be29f; outline-offset: 2px; }
+
+.primary, .secondary {
+  padding: 13px 34px;
+  border-radius: 6px;
+  font-weight: 600;
+}
+.primary { background: var(--leaf); color: #06210f; }
+.secondary { background: var(--mint); color: var(--forest); border: 2px solid var(--forest); }
+
+.link { background: none; color: var(--forest); text-decoration: underline; }

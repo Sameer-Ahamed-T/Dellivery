@@ -1,0 +1,24 @@
+# Secrets and environment files
+.env
+.env.*
+**/.env
+**/.env.*
+!.env.example
+!**/.env.example
+
+# Pilot pack and customer data (never commit)
+docs/briefs/*dellivery_pack*/
+docs/briefs/*.jsonl
+*.jsonl
+App/src/Storage/*.json
+**/src/Storage/*.json
+
+# Dependencies and build output
+node_modules/
+**/node_modules/
+dist/
+**/dist/
+dist-ssr/
+*.local
+*.log
+npm-debug.log*

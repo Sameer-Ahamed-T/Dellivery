@@ -1,0 +1,40 @@
+.overlay {
+  position: fixed;
+  inset: 0;
+  display: grid;
+  place-items: center;
+  padding: 20px;
+  overflow-y: auto;
+  background: rgba(4, 24, 15, 0.7);
+}
+
+.modal {
+  position: relative;
+  width: 100%;
+  max-width: 380px;
+  display: grid;
+  gap: 16px;
+  padding: 36px 28px 28px;
+  background: var(--white);
+  border-top: 6px solid var(--leaf);
+  border-radius: 10px;
+}
+
+.modal h2 { font-size: 1.5rem; }
+
+form, label { display: grid; gap: 14px; }
+label { gap: 6px; font-size: 0.9rem; font-weight: 600; }
+
+input, select {
+  width: 100%;
+  padding: 12px;
+  font: inherit;
+  border: 1px solid #b7cfbd;
+  border-radius: 6px;
+}
+
+select { background: var(--white); color: var(--forest); }
+select:focus-visible { outline: 3px solid #9be29f; outline-offset: 2px; }
+
+.close { position: absolute; top: 10px; right: 14px; background: none; font-size: 1.6rem; color: var(--forest); }
+.message { padding: 10px 12px; background: var(--mint); border-radius: 6px; font-size: 0.9rem; }
