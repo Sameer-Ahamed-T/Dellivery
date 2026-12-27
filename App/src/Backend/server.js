@@ -978,7 +978,12 @@ export function createApp(options = {}) {
       };
     }));
   }
-
+  const distDir = fileURLToPath(new URL('../../dist/', import.meta.url));
+  app.use(express.static(distDir));
+  app.use((req, res, next) => {
+    if (req.method !== 'GET' || req.path.startsWith('/api')) return next();
+    res.sendFile('index.html', { root: distDir });
+  });
   return app;
 }
 
