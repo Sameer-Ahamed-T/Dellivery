@@ -5,16 +5,17 @@ One **Node + Express** server with a **React + Vite** frontend. In production, E
 ## Diagram
 
 ```mermaid
-flowchart LR
-  R[Delivery person marks failed] --> O[Orchestrator]
-  T[(TMS sandbox)] -- webhook / polling --> O
-  O <--> A[Agent: AI model or rules]
-  O <--> C[Customer chat]
-  O --> W[TMS client]
-  W --> T
-  O --> S[(JSON storage)]
-  S --> P[Ops console and TMS page]
-  P -- takeover / resolve --> O
+flowchart TD
+  rider["Delivery person marks failed"] --> orch["Orchestrator"]
+  tms["TMS sandbox"] -->|"webhook or polling"| orch
+  orch --> agent["Agent with AI model or rules"]
+  orch --> chat["Customer chat"]
+  chat --> orch
+  orch --> client["TMS client"]
+  client --> tms
+  orch --> store["JSON storage"]
+  store --> ops["Ops console and TMS page"]
+  ops -->|"takeover or resolve"| orch
 ```
 
 ## Backend Modules (`App/src/Backend`)
