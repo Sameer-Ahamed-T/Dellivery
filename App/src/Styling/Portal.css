@@ -210,6 +210,14 @@ tr.clickable-row:hover { background: #f5fbf6; }
   padding: 14px;
 }
 
+.kpi-card-ops {
+  border-top-color: #1d4ed8;
+}
+
+.modal-wide {
+  max-width: 500px;
+}
+
 .kpi-label { font-size: 0.78rem; color: #466856; text-transform: uppercase; font-weight: 700; }
 .kpi-value { font-size: 1.55rem; font-weight: 800; color: var(--forest); margin-top: 4px; }
 

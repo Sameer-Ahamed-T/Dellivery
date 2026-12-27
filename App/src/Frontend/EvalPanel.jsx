@@ -54,12 +54,7 @@ export default function EvalPanel() {
       <div className="card">
         <div className="section-heading">
           <div>
-            <h2>Eval Harness — 300 Sample Conversations</h2>
-            <p className="muted-note">
-              {importedRecords
-                ? `Loaded ${importedRecords.length} imported JSONL conversations.`
-                : `Pilot pack ready: ${info?.availableSamples ?? '…'} sample conversations found.`}
-            </p>
+            <h2>Eval Harness</h2>
           </div>
           <div className="action-row">
             <label className="btn-ghost-sm" style={{ cursor: 'pointer' }}>

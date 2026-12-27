@@ -67,6 +67,18 @@ Updated after verification. Items are marked **Done** only after implementation 
 | 42 | Automated tests (retries, idempotency, STOP, masking, eval hooks, brand settings, atomic store) | Done | `App/tests/run.test.js`: **10/10 passing** (`npm test`) |
 | 43 | Bonus: pincode serviceability, Hindi/Tamil script, optional Twilio outbound voice hook (only if keys set) | Partly | Pincode serviceability & Hindi/Tamil script tested and Done; Twilio test-mode voice hook implemented in `notifier.js` but untested without Twilio keys |
 
+### Ops Resolution Flow
+| # | Requirement | Status | Verification / How to test |
+|---|-------------|--------|----------------------------|
+| 44 | Background AI reads chat silently during takeover and extracts outcome (no bot messages sent) | Done | `extractTakeoverOutcome()` in `agent.js` + `recordOpsTakeoverReply()` in `orchestrator.js`; verified by Test #11 |
+| 45 | Auto-apply agreed outcome to TMS and rider order (returns to Orders tab for re-attempt) | Done | Verified by Test #11 (`outgoingMessages: []`, order status `reattempt_scheduled` with updated slot/date) |
+| 46 | "Mark as Success" button on open & failed NDRs with prefilled form, required short note, and RTO rejected | Done | `OpsPortal.jsx` modal + `POST /api/ops/conversations/:id/resolve`; verified by Test #12 |
+| 47 | Separate "Resolved by Ops" tab/badge in `/OPS` and `/TMS`, plus timeline entry with who, when & what changed | Done | `OpsPortal.jsx` (`Resolved by Ops` tab), `TmsPortal.jsx` badge, timeline verified by Test #12 |
+| 48 | Mark success only after TMS write succeeds; failure keeps NDR open & retry uses same `Idempotency-Key`; double-click safe | Done | Verified by Test #13 (503 keeps NDR `open`, retry reuses exact `Idempotency-Key`, parallel double-click executes only 1 write) |
+| 49 | Enforce date (today–+3d IST, no Sunday), pincode serviceability, no refunds/discounts, STOP opt-out never messaged, RTO ≠ success | Done | Verified by Test #12 & Test #14 (Ops reply `409` on opted-out customer; resolution sends 0 messages) |
+| 50 | Separate KPI metrics for Chatbot vs Ops rescues | Done | `rescuedByChatbot` & `rescuedByOps` in `computeOpsMetrics` + separate KPI cards in `/OPS`; verified by Test #11 |
+
 ## Notes
-- Leftover temp file noticed in `App/src/Storage/brands.json.7408.505090f2d0d3.tmp` from the first Windows/OneDrive `EPERM` rename attempt (fixed in `store.js` with retry + cleanup). Left untouched pending user confirmation to delete.
-- Latest test run: `npm test` → **10 pass, 0 fail** (1.4s). Latest build: `npm run build` → **clean production bundle**.
+- Fixed a subtle `withShipmentLock()` unhandled-rejection issue in `tmsClient.js` discovered by the new Node 24 test runs.
+- Leftover temp file noticed in `App/src/Storage/brands.json.7408.505090f2d0d3.tmp` from the earlier Windows/OneDrive `EPERM` rename attempt (left untouched pending user confirmation to delete).
+- Latest test run: `npm test` → **14 pass, 0 fail** (10.3s). Latest build: `npm run build` → **clean production bundle**.

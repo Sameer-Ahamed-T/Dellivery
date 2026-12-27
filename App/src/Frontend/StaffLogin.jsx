@@ -2,7 +2,7 @@ import { useState } from 'react';
 import { apiFetch, setSession } from './api.js';
 import '../Styling/Portal.css';
 
-export default function StaffLogin({ role, title, subtitle, demoUser, demoPass, onSuccess, onNavigate }) {
+export default function StaffLogin({ role, title, demoUser, demoPass, onSuccess, onNavigate }) {
   const [username, setUsername] = useState('');
   const [password, setPassword] = useState('');
   const [error, setError] = useState('');
@@ -34,7 +34,6 @@ export default function StaffLogin({ role, title, subtitle, demoUser, demoPass, 
       <div className="staff-login-card">
         <button type="button" className="back-link" onClick={() => onNavigate('/')}>← Back to Dellivery</button>
         <h1>{title}</h1>
-        <p className="muted-note">{subtitle}</p>
         <div className="demo-creds" role="note">
           <span>Prototype account:</span>
           <code>{demoUser}</code> / <code>{demoPass}</code>

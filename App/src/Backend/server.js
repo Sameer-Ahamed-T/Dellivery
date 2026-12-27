@@ -22,10 +22,12 @@ import {
   createOrGetNdrConversation,
   getEvalTmsKey,
   processCustomerMessage,
+  recordOpsTakeoverReply,
+  resolveConversationByOps,
   sendSingleReminderIfDue,
   setEvalTmsKey,
 } from './orchestrator.js';
-import { normalizeLanguage } from './agent.js';
+import { getAiRuntimeStatus, normalizeLanguage, stripPhoneNumbers } from './agent.js';
 import { loadSampleConversations, runSampleEval } from './evalRunner.js';
 import { notifyCustomerEmail } from './notifier.js';
 
@@ -60,8 +62,15 @@ function asyncHandler(fn) {
   };
 }
 
-// Sanitize conversation for staff/ops views (never expose customer email, full phone, or internal secrets)
+// Sanitize conversation for staff/ops views (never expose customer email, phone number, or internal secrets)
 function sanitizeConvForStaff(conv) {
+  const safeCustomer = {
+    displayName: conv.customer?.name ? `${String(conv.customer.name)[0]}***` : 'Customer',
+    language: conv.customer?.preferred_language || conv.language || 'en',
+  };
+  const syncStatus = conv.tmsSyncStatus
+    || (conv.source === 'local' ? 'local_only' : conv.lastWriteError ? 'failed' : conv.pendingResolution ? 'pending' : 'synced');
+
   return {
     id: conv.id,
     chatToken: conv.chatToken,
@@ -77,8 +86,9 @@ function sanitizeConvForStaff(conv) {
     attemptedAt: conv.attemptedAt,
     codAmount: conv.codAmount,
     language: conv.language,
-    customer: maskCustomerSummary(conv.customer),
+    customer: safeCustomer,
     address: {
+      line1: conv.address?.line1 || '',
       city: conv.address?.city || '',
       pincode: conv.address?.pincode || '',
       landmark: conv.address?.landmark || '',
@@ -88,6 +98,18 @@ function sanitizeConvForStaff(conv) {
     outcome: conv.outcome,
     outcomePayload: conv.outcomePayload,
     resolvedBy: conv.resolvedBy,
+    resolvedByName: conv.resolvedByName || null,
+    resolutionMethod: conv.resolutionMethod || null,
+    resolutionNote: conv.resolutionNote || null,
+    suggestedResolution: conv.suggestedResolution || null,
+    pendingResolution: conv.pendingResolution || null,
+    lastWriteError: conv.lastWriteError || null,
+    tmsSyncStatus: syncStatus,
+    tmsSyncError: conv.tmsSyncError || conv.lastWriteError || null,
+    aiUnavailable: Boolean(conv.aiUnavailable),
+    aiFallbackReason: conv.aiFallbackReason || null,
+    idempotencyKey: conv.idempotencyKey || null,
+    resolvedAt: conv.resolvedAt,
     mode: conv.mode,
     needsHuman: conv.needsHuman,
     optedOut: conv.optedOut,
@@ -97,12 +119,11 @@ function sanitizeConvForStaff(conv) {
     estimatedCostInr: conv.estimatedCostInr || 0,
     createdAt: conv.createdAt,
     updatedAt: conv.updatedAt,
-    resolvedAt: conv.resolvedAt,
-    messages: conv.messages || [],
+    messages: (conv.messages || []).map((m) => ({ ...m, text: stripPhoneNumbers(m.text) })),
   };
 }
 
-// Sanitize conversation for public unguessable WhatsApp chat link
+// Sanitize conversation for public unguessable WhatsApp chat link (NO phone number, email, or keys!)
 function sanitizeConvForChatLink(conv) {
   return {
     id: conv.id,
@@ -125,17 +146,20 @@ function sanitizeConvForChatLink(conv) {
     blockedReplies: conv.blockedReplies,
     createdAt: conv.createdAt,
     updatedAt: conv.updatedAt,
-    messages: conv.messages || [],
+    messages: (conv.messages || []).map((m) => ({ ...m, text: stripPhoneNumbers(m.text) })),
   };
 }
 
 function computeOpsMetrics(conversations) {
   const nonEval = conversations.filter((c) => !c.isEval);
   const contacted = nonEval.length;
-  const rescued = nonEval.filter((c) => c.status === 'rescued').length;
+  const rescuedAll = nonEval.filter((c) => c.status === 'rescued');
+  const rescuedByChatbot = rescuedAll.filter((c) => c.resolvedBy !== 'ops').length;
+  const rescuedByOps = rescuedAll.filter((c) => c.resolvedBy === 'ops').length;
+  const rescued = rescuedAll.length;
   const failed = nonEval.filter((c) => c.status === 'failed').length;
   const rtoCount = nonEval.filter((c) => c.outcome === 'rto').length;
-  const reattempts = nonEval.filter((c) => ['reattempt', 'address_update', 'prepaid'].includes(c.outcome));
+  const reattempts = nonEval.filter((c) => ['reattempt', 'address_update', 'prepaid'].includes(c.outcome) && c.status === 'rescued');
   const resolved = nonEval.filter((c) => c.resolvedAt);
 
   const rescuedPct = contacted ? Number(((rescued / contacted) * 100).toFixed(1)) : 0;
@@ -160,6 +184,8 @@ function computeOpsMetrics(conversations) {
     resolved: resolved.length,
     open: nonEval.filter((c) => c.status === 'open' || c.status === 'human').length,
     rescued,
+    rescuedByChatbot,
+    rescuedByOps,
     failed,
     rescuedPct,
     rtoRate,
@@ -510,7 +536,7 @@ export function createApp(options = {}) {
         to: updated.customerEmail,
         subject: `Delivered: Your ${updated.brand} order (${updated.awb})`,
         text: `Hi ${updated.customerName}, your order ${updated.productName} has been delivered at ${new Date(updated.deliveredAt).toLocaleString('en-IN', { timeZone: 'Asia/Kolkata' })}.`,
-      }).catch(() => {});
+      }).catch(() => { });
     }
 
     return { ok: true, order: sanitizeOrderForRider(updated), message: 'Order delivered. Customer and rider notified.' };
@@ -585,14 +611,56 @@ export function createApp(options = {}) {
     if (!config.tmsApiKey) {
       throw new HttpError(400, 'TMS_API_KEY is not configured in App/.env.');
     }
-    const maxPages = Math.min(20, Math.max(1, Number(req.body?.maxPages || 2)));
+    const maxPages = Math.min(100, Math.max(1, Number(req.body?.maxPages || 50)));
     const rows = await tmsClient.listNdrs({ status: 'open', apiKey: config.tmsApiKey, maxPages });
     let createdCount = 0;
+    let errors = 0;
     for (const row of rows) {
-      const res = await ingestTmsNdrObject(row);
-      if (res?.created) createdCount++;
+      try {
+        const res = await ingestTmsNdrObject(row);
+        if (res?.created) createdCount++;
+      } catch (err) {
+        errors++;
+        safeLog('warn', `Failed ingesting NDR row: ${err.message}`);
+      }
     }
-    return { ok: true, fetched: rows.length, created: createdCount };
+    return { ok: true, fetched: rows.length, created: createdCount, errors };
+  }));
+
+  app.post('/api/tms/retry-sync', requireRole('tms', 'ops'), asyncHandler(async () => {
+    if (!config.tmsApiKey) {
+      throw new HttpError(400, 'TMS_API_KEY is not configured in App/.env.');
+    }
+    const retryRes = await tmsClient.retryQueuedWrites({ apiKey: config.tmsApiKey, force: true });
+    // Reflect updated sync status on matching conversations
+    if (retryRes.results?.length) {
+      await store.update('conversations.json', (list) => {
+        for (const r of retryRes.results) {
+          const idx = list.findIndex((c) => c.awb === r.awb && !c.isEval);
+          if (idx === -1) continue;
+          if (r.ok) {
+            list[idx].tmsSyncStatus = 'synced';
+            list[idx].tmsSyncError = null;
+            list[idx].lastWriteError = null;
+            if (list[idx].pendingResolution?.action === r.action) {
+              const p = list[idx].pendingResolution;
+              list[idx].outcome = p.action;
+              list[idx].outcomePayload = p.payload;
+              list[idx].status = p.action === 'rto' ? 'failed' : 'rescued';
+              list[idx].resolvedAt = new Date().toISOString();
+              list[idx].pendingResolution = null;
+            }
+          } else {
+            list[idx].tmsSyncStatus = 'failed';
+            list[idx].tmsSyncError = r.error || 'Retry failed';
+            list[idx].lastWriteError = r.error || 'Retry failed';
+          }
+          list[idx].updatedAt = new Date().toISOString();
+        }
+        return list;
+      });
+    }
+    return { ok: true, ...retryRes };
   }));
 
   app.post('/api/tms/sandbox-ndr', requireRole('tms'), asyncHandler(async (req) => {
@@ -638,6 +706,8 @@ export function createApp(options = {}) {
     let filtered = nonEval;
     if (status) {
       if (status === 'open') filtered = filtered.filter((c) => c.status === 'open' || c.status === 'human');
+      else if (status === 'rescued_chatbot') filtered = filtered.filter((c) => c.status === 'rescued' && c.resolvedBy !== 'ops');
+      else if (status === 'rescued_ops') filtered = filtered.filter((c) => c.status === 'rescued' && c.resolvedBy === 'ops');
       else filtered = filtered.filter((c) => c.status === status);
     }
     if (reason) filtered = filtered.filter((c) => c.reasonCode === reason);
@@ -650,6 +720,7 @@ export function createApp(options = {}) {
 
     return {
       metrics,
+      aiStatus: getAiRuntimeStatus(),
       conversations: filtered.map(sanitizeConvForStaff),
       facets: {
         brands: [...new Set(nonEval.map((c) => c.brand))].sort(),
@@ -710,34 +781,45 @@ export function createApp(options = {}) {
   }));
 
   app.post('/api/ops/conversations/:id/reply', requireRole('ops'), asyncHandler(async (req) => {
-    const text = String(req.body?.text || '').trim();
-    if (!text) throw new HttpError(400, 'Reply text is required.');
-    let updated = null;
-    await store.update('conversations.json', (list) => {
-      const idx = list.findIndex((c) => c.id === req.params.id && !c.isEval);
-      if (idx === -1) throw new HttpError(404, 'Conversation not found.');
-      if (list[idx].optedOut) {
-        throw new HttpError(409, 'Customer opted out (STOP). Cannot send further messages.');
-      }
-      const now = new Date().toISOString();
-      list[idx].mode = 'human';
-      list[idx].messages.push({
-        id: crypto.randomUUID(),
-        sender: 'ops',
-        text,
-        at: now,
-        meta: { agent: req.session.name },
-      });
-      list[idx].updatedAt = now;
-      updated = list[idx];
-      return list;
-    });
-    await appendTimelineEvent(updated.awb, {
-      type: 'message',
-      label: 'Human ops replied',
-      detail: maskPII(text, updated.customer),
+    const updated = await recordOpsTakeoverReply({
+      conversationId: req.params.id,
+      text: req.body?.text,
+      agentName: req.session.name,
     });
     return { ok: true, conversation: sanitizeConvForStaff(updated), timeline: await getTimeline(updated.awb) };
+  }));
+
+  app.post('/api/ops/conversations/:id/resolve', requireRole('ops'), asyncHandler(async (req, res) => {
+    const { action, payload = {}, note = '' } = req.body || {};
+    try {
+      const result = await resolveConversationByOps({
+        conversationId: req.params.id,
+        action: String(action || '').trim(),
+        payload,
+        note,
+        resolvedByName: req.session.name || 'OPS Lead',
+        requireNote: true,
+        trigger: 'manual',
+        allowRto: false,
+      });
+      return {
+        ok: true,
+        deduplicated: Boolean(result.deduplicated),
+        alreadyResolved: Boolean(result.alreadyResolved),
+        conversation: sanitizeConvForStaff(result.conversation),
+        timeline: await getTimeline(result.conversation.awb),
+      };
+    } catch (err) {
+      const convs = await store.read('conversations.json');
+      const latest = convs.find((c) => c.id === req.params.id && !c.isEval);
+      const status = err.status || 502;
+      return res.status(status).json({
+        error: scrubSecrets(err.message || 'Resolution failed.'),
+        idempotencyKey: err.idempotencyKey || latest?.pendingResolution?.idempotencyKey || null,
+        conversation: latest ? sanitizeConvForStaff(latest) : null,
+        timeline: latest ? await getTimeline(latest.awb) : [],
+      });
+    }
   }));
 
   app.post('/api/ops/conversations/:id/reminder', requireRole('ops'), asyncHandler(async (req) => {
@@ -922,6 +1004,35 @@ if (isDirectRun) {
     }
   }, 60 * 1000);
   reminderTimer.unref();
+
+  // Background TMS write retry queue sweep (retries failed/pending writes with SAME Idempotency-Key)
+  if (config.tmsApiKey) {
+    const retryTimer = setInterval(async () => {
+      try {
+        const res = await tmsClient.retryQueuedWrites({ apiKey: config.tmsApiKey, force: false });
+        if (res.results?.length) {
+          await store.update('conversations.json', (list) => {
+            for (const r of res.results) {
+              const idx = list.findIndex((c) => c.awb === r.awb && !c.isEval);
+              if (idx === -1) continue;
+              if (r.ok) {
+                list[idx].tmsSyncStatus = 'synced';
+                list[idx].tmsSyncError = null;
+                list[idx].lastWriteError = null;
+              } else {
+                list[idx].tmsSyncStatus = 'failed';
+                list[idx].tmsSyncError = r.error || 'Retry failed';
+              }
+            }
+            return list;
+          });
+        }
+      } catch (err) {
+        safeLog('warn', `TMS retry sweep error: ${err.message}`);
+      }
+    }, 60 * 1000);
+    retryTimer.unref();
+  }
 
   // Optional background TMS polling (webhook drops events sometimes per kick-off call)
   if (config.tmsApiKey && config.tmsPollIntervalSeconds > 0) {

@@ -14,7 +14,7 @@ export function withShipmentLock(awb, fn) {
   const key = String(awb || '__global__');
   const prev = shipmentLocks.get(key) || Promise.resolve();
   const next = prev.then(fn, fn);
-  const cleanup = next.finally(() => {
+  const cleanup = next.then(() => {}, () => {}).finally(() => {
     if (shipmentLocks.get(key) === cleanup) {
       shipmentLocks.delete(key);
     }
@@ -337,8 +337,8 @@ export class TmsClient {
     }
   }
 
-  async performIdempotentWrite({ awb, ndrEventId, action, endpoint, body, apiKey, logDetail }) {
-    const idempotencyKey = makeIdempotencyKey(awb, ndrEventId, action);
+  async performIdempotentWrite({ awb, ndrEventId, action, endpoint, body, apiKey, logDetail, existingIdempotencyKey = null }) {
+    const idempotencyKey = existingIdempotencyKey || makeIdempotencyKey(awb, ndrEventId, action);
 
     // Check persisted idempotency record first (never store apiKey!)
     const existingRecord = await store.read('idempotency.json');
@@ -351,6 +351,9 @@ export class TmsClient {
       return { ok: true, deduplicated: true, idempotencyKey, result: existingRecord[idempotencyKey].result };
     }
 
+    const prevAttempts = Number(existingRecord[idempotencyKey]?.attempts || 0);
+    const now = new Date().toISOString();
+
     await appendTimelineEvent(awb, {
       type: 'api_call',
       label: `TMS POST ${endpoint}`,
@@ -362,8 +365,13 @@ export class TmsClient {
         awb,
         ndrEventId,
         action,
+        endpoint,
+        body,
         status: 'pending',
-        updatedAt: new Date().toISOString(),
+        attempts: prevAttempts + 1,
+        error: null,
+        lastAttemptAt: now,
+        updatedAt: now,
       };
       return records;
     });
@@ -379,14 +387,20 @@ export class TmsClient {
         timeline: true,
       });
 
+      const doneAt = new Date().toISOString();
       await store.update('idempotency.json', (records) => {
         records[idempotencyKey] = {
           awb,
           ndrEventId,
           action,
+          endpoint,
+          body,
           status: 'succeeded',
+          attempts: prevAttempts + 1,
+          error: null,
           result,
-          updatedAt: new Date().toISOString(),
+          lastAttemptAt: doneAt,
+          updatedAt: doneAt,
         };
         return records;
       });
@@ -399,27 +413,76 @@ export class TmsClient {
 
       return { ok: true, deduplicated: false, idempotencyKey, result };
     } catch (err) {
+      const failMsg = scrubSecrets(err.message || String(err));
+      const failAt = new Date().toISOString();
+      const backoffMs = computeBackoffMs(Math.min(prevAttempts, 5), 15000, 5 * 60 * 1000);
       await store.update('idempotency.json', (records) => {
         records[idempotencyKey] = {
           awb,
           ndrEventId,
           action,
+          endpoint,
+          body,
           status: 'failed',
-          error: scrubSecrets(err.message || String(err)),
-          updatedAt: new Date().toISOString(),
+          attempts: prevAttempts + 1,
+          error: failMsg,
+          nextRetryAt: new Date(Date.now() + backoffMs).toISOString(),
+          lastAttemptAt: failAt,
+          updatedAt: failAt,
         };
         return records;
       });
 
       await appendTimelineEvent(awb, {
         type: 'result',
-        label: `TMS ${action} failed`,
-        detail: scrubSecrets(err.message || String(err)),
+        label: `TMS ${action} failed (queued for retry)`,
+        detail: `${failMsg} | Idempotency-Key: ${idempotencyKey}`,
       });
 
-      safeLog('error', `TMS write failed for ${awb} (${action}): ${err.message}`);
+      safeLog('error', `TMS write failed for ${awb} (${action}): ${failMsg}`);
       throw err;
     }
+  }
+
+  async retryQueuedWrites({ apiKey, force = false, onlyAwb = null, maxItems = 25 } = {}) {
+    const key = apiKey || config.tmsApiKey;
+    if (!key) return { attempted: 0, succeeded: 0, failed: 0, skipped: 'tms_key_missing' };
+    const records = await store.read('idempotency.json');
+    const candidates = Object.entries(records)
+      .filter(([, r]) => (r.status === 'failed' || r.status === 'pending') && r.endpoint && r.body !== undefined)
+      .filter(([, r]) => !onlyAwb || r.awb === onlyAwb)
+      .filter(([, r]) => force || !r.nextRetryAt || Date.parse(r.nextRetryAt) <= Date.now())
+      .slice(0, maxItems);
+
+    let attempted = 0;
+    let succeeded = 0;
+    let failed = 0;
+    const results = [];
+
+    for (const [idempotencyKey, rec] of candidates) {
+      attempted++;
+      try {
+        await withShipmentLock(rec.awb, async () => {
+          const res = await this.performIdempotentWrite({
+            awb: rec.awb,
+            ndrEventId: rec.ndrEventId,
+            action: rec.action,
+            endpoint: rec.endpoint,
+            body: rec.body,
+            apiKey: key,
+            existingIdempotencyKey: idempotencyKey,
+            logDetail: `Queued retry #${(rec.attempts || 0) + 1} (${rec.action})`,
+          });
+          succeeded++;
+          results.push({ idempotencyKey, awb: rec.awb, action: rec.action, ok: true, deduplicated: res.deduplicated });
+        });
+      } catch (err) {
+        failed++;
+        results.push({ idempotencyKey, awb: rec.awb, action: rec.action, ok: false, error: scrubSecrets(err.message) });
+      }
+    }
+
+    return { attempted, succeeded, failed, results };
   }
 
   reattempt(awb, ndrEventId, payload, apiKey) {

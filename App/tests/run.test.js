@@ -390,6 +390,609 @@ test('10. 300 sample conversations eval harness achieves strong accuracy', async
   assert.ok(res.accuracyPct >= 90, `Expected >=90% accuracy on 300 samples, got ${res.accuracyPct}%`);
 });
 
+test('11. Ops takeover: AI reads silently in background and auto-applies on clear agreement', async () => {
+  resetLoginRateLimits();
+  const app = createApp({ enableEval: false });
+  const { server, url } = await startTestServer(app);
+  try {
+    // Sign up & place local order
+    await fetch(`${url}/api/signup`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ name: 'opsauto1', email: 'opsauto1@gmail.com', phone: '9876509901', language: 'English', password: 'Password123' }),
+    });
+    const si = await fetch(`${url}/api/signin`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ name: 'opsauto1', password: 'Password123' }),
+    });
+    const { token: custToken } = await si.json();
+    const ordRes = await fetch(`${url}/api/customer/orders`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${custToken}` },
+      body: JSON.stringify({ brandId: 'puredew', productId: 'pd-wash', quantity: 1, address: '12 Palm Ave', city: 'Mumbai', pincode: '400001' }),
+    });
+    const { order } = await ordRes.json();
+
+    const rLogin = await fetch(`${url}/api/staff/signin`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ username: 'rider', password: 'rider123' }),
+    });
+    const { token: riderToken } = await rLogin.json();
+    const failRes = await fetch(`${url}/api/rider/orders/${order.id}/fail`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${riderToken}` },
+      body: JSON.stringify({ reason: 'unreachable' }),
+    });
+    const { conversation } = await failRes.json();
+
+    // Ops signs in and replies (takeover) proposing tomorrow evening
+    const oLogin = await fetch(`${url}/api/staff/signin`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ username: 'ops', password: 'ops123' }),
+    });
+    const { token: opsToken } = await oLogin.json();
+    const replyRes = await fetch(`${url}/api/ops/conversations/${conversation.id}/reply`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${opsToken}` },
+      body: JSON.stringify({ text: 'Shall we schedule delivery tomorrow evening?' }),
+    });
+    assert.equal(replyRes.status, 200);
+    const replyData = await replyRes.json();
+    assert.equal(replyData.conversation.mode, 'human');
+    assert.equal(replyData.conversation.suggestedResolution?.action, 'reattempt');
+    assert.equal(replyData.conversation.suggestedResolution?.payload?.slot, 'evening');
+
+    const msgCountBefore = replyData.conversation.messages.length;
+
+    // Customer clearly agrees on WhatsApp chat link -> AI MUST NOT send its own message,
+    // and MUST auto-apply re-attempt to order & mark Resolved by Ops!
+    const chatRes = await fetch(`${url}/api/chat/${conversation.chatToken}/messages`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ text: 'Yes, that works!' }),
+    });
+    assert.equal(chatRes.status, 200);
+    const chatData = await chatRes.json();
+    assert.equal(chatData.outgoingMessages.length, 0, 'AI must NOT send messages during takeover');
+    assert.equal(chatData.conversation.messages.length, msgCountBefore + 1);
+    assert.equal(chatData.conversation.status, 'rescued');
+    assert.equal(chatData.conversation.outcome, 'reattempt');
+
+    // Verify rider order returned to active reattempt_scheduled with updates
+    const riderOrders = await fetch(`${url}/api/rider/orders`, { headers: { Authorization: `Bearer ${riderToken}` } }).then((r) => r.json());
+    const updatedOrder = riderOrders.orders.find((o) => o.id === order.id);
+    assert.equal(updatedOrder.status, 'reattempt_scheduled');
+    assert.ok(updatedOrder.riderChanges.includes('evening'));
+
+    // Verify OPS metrics count chatbot vs Ops rescues separately
+    const ov = await fetch(`${url}/api/ops/overview?status=rescued_ops`, { headers: { Authorization: `Bearer ${opsToken}` } }).then((r) => r.json());
+    assert.ok(ov.metrics.rescuedByOps >= 1);
+    assert.ok(ov.conversations.some((c) => c.id === conversation.id && c.resolvedBy === 'ops'));
+  } finally {
+    server.close();
+  }
+});
+
+test('12. Mark as Success button validates note, rejects RTO/Sunday/discounts, and updates timeline', async () => {
+  resetLoginRateLimits();
+  const app = createApp({ enableEval: false });
+  const { server, url } = await startTestServer(app);
+  try {
+    const oLogin = await fetch(`${url}/api/staff/signin`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ username: 'ops', password: 'ops123' }),
+    });
+    const { token: opsToken } = await oLogin.json();
+
+    // Create customer order & fail it
+    await fetch(`${url}/api/signup`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ name: 'opsbtn1', email: 'opsbtn1@gmail.com', phone: '9876509902', language: 'English', password: 'Password123' }),
+    });
+    const { token: custToken } = await fetch(`${url}/api/signin`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ name: 'opsbtn1', password: 'Password123' }),
+    }).then((r) => r.json());
+    const { order } = await fetch(`${url}/api/customer/orders`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${custToken}` },
+      body: JSON.stringify({ brandId: 'nestora', productId: 'ns-pillow', quantity: 1, address: '9 Hill Road', city: 'Pune', pincode: '411001' }),
+    }).then((r) => r.json());
+    const { token: riderToken } = await fetch(`${url}/api/staff/signin`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ username: 'rider', password: 'rider123' }),
+    }).then((r) => r.json());
+    const { conversation } = await fetch(`${url}/api/rider/orders/${order.id}/fail`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${riderToken}` },
+      body: JSON.stringify({ reason: 'wrong address' }),
+    }).then((r) => r.json());
+
+    // Reject missing note
+    const noNote = await fetch(`${url}/api/ops/conversations/${conversation.id}/resolve`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${opsToken}` },
+      body: JSON.stringify({ action: 'prepaid', payload: {}, note: '' }),
+    });
+    assert.equal(noNote.status, 400);
+
+    // Reject RTO as a success
+    const rtoTry = await fetch(`${url}/api/ops/conversations/${conversation.id}/resolve`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${opsToken}` },
+      body: JSON.stringify({ action: 'rto', payload: { reason: 'refused' }, note: 'Phone confirmed' }),
+    });
+    assert.equal(rtoTry.status, 400);
+
+    // Reject discount promise in note
+    const discTry = await fetch(`${url}/api/ops/conversations/${conversation.id}/resolve`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${opsToken}` },
+      body: JSON.stringify({ action: 'prepaid', payload: {}, note: 'We can offer you a 10% discount' }),
+    });
+    assert.equal(discTry.status, 400);
+
+    // Reject Sunday re-attempt (2026-12-27 is Sunday)
+    const sunTry = await fetch(`${url}/api/ops/conversations/${conversation.id}/resolve`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${opsToken}` },
+      body: JSON.stringify({ action: 'reattempt', payload: { date: '2026-12-27', slot: 'morning' }, note: 'Agreed on phone' }),
+    });
+    assert.equal(sunTry.status, 400);
+
+    // Succeed with valid address update + note
+    const okRes = await fetch(`${url}/api/ops/conversations/${conversation.id}/resolve`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${opsToken}` },
+      body: JSON.stringify({
+        action: 'address_update',
+        payload: { line1: 'Flat 404, Lakeview Residency', landmark: 'Near Metro Gate 2', city: 'Pune', pincode: '411014' },
+        note: 'Verified house no & landmark on phone',
+      }),
+    });
+    assert.equal(okRes.status, 200);
+    const okData = await okRes.json();
+    assert.equal(okData.conversation.status, 'rescued');
+    assert.equal(okData.conversation.resolvedBy, 'ops');
+    assert.ok(okData.timeline.some((e) => e.label.includes('Resolved by Ops') && e.detail.includes('Verified house no')));
+
+    // Rider order updated with corrected address & landmark and returned to Orders
+    const riderOrders = await fetch(`${url}/api/rider/orders`, { headers: { Authorization: `Bearer ${riderToken}` } }).then((r) => r.json());
+    const ord = riderOrders.orders.find((o) => o.id === order.id);
+    assert.equal(ord.status, 'reattempt_scheduled');
+    assert.equal(ord.address.pincode, '411014');
+    assert.equal(ord.address.landmark, 'Near Metro Gate 2');
+  } finally {
+    server.close();
+  }
+});
+
+test('13. TMS failure keeps NDR open and retry reuses exact same Idempotency-Key; double clicks dedupe', async () => {
+  resetLoginRateLimits();
+  const { config } = await import('../src/Backend/config.js');
+  const { createOrGetNdrConversation } = await import('../src/Backend/orchestrator.js');
+  const { resolveReattemptDate } = await import('../src/Backend/dates.js');
+  const validDate = resolveReattemptDate({ dayOffset: 1 }).date;
+
+  const origKey = config.tmsApiKey;
+  const origFetch = globalThis.fetch;
+  config.tmsApiKey = 'OPS_MOCK_TMS_KEY_555';
+
+  const seenIdemKeys = [];
+  let writeAttempts = 0;
+  let shouldFail = true;
+
+  globalThis.fetch = async (u, opts = {}) => {
+    const s = String(u);
+    if (s.startsWith('https://d2fx6o52qv8n2b.cloudfront.net')) {
+      if (opts.method === 'POST' && s.includes('/reattempt')) {
+        writeAttempts++;
+        seenIdemKeys.push(opts.headers?.['Idempotency-Key']);
+        if (shouldFail) {
+          return new Response(JSON.stringify({ error: 'TMS temporarily down' }), { status: 503 });
+        }
+        return new Response(JSON.stringify({ ok: true }), { status: 200 });
+      }
+      if (opts.method === 'GET' && s.includes('/v1/shipments/AWB_OPS_RETRY')) {
+        return new Response(JSON.stringify({ shipment: { awb: 'AWB_OPS_RETRY', status: 'ndr' }, timeline: [] }), { status: 200 });
+      }
+      return new Response('{}', { status: 200 });
+    }
+    return origFetch(u, opts);
+  };
+
+  const app = createApp({ enableEval: false });
+  const { server, url } = await startTestServer(app);
+  try {
+    const { conversation } = await createOrGetNdrConversation({
+      awb: 'AWB_OPS_RETRY',
+      ndrId: 'NDR_OPS_RETRY_1',
+      brand: 'LeafLoom',
+      reasonCode: 'CUSTOMER_NOT_REACHABLE',
+      source: 'tms',
+      customer: { name: 'Retry User', phone: '9000000099', preferred_language: 'en' },
+      address: { line1: '1 Road', city: 'Delhi', pincode: '110001' },
+    });
+
+    const { token: opsToken } = await origFetch(`${url}/api/staff/signin`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ username: 'ops', password: 'ops123' }),
+    }).then((r) => r.json());
+
+    // 1) First attempt fails on TMS 503 -> stays OPEN with saved Idempotency-Key
+    const failTry = await origFetch(`${url}/api/ops/conversations/${conversation.id}/resolve`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${opsToken}` },
+      body: JSON.stringify({ action: 'reattempt', payload: { date: validDate, slot: 'morning' }, note: 'Phone agreed' }),
+    });
+    assert.equal(failTry.status, 502);
+    const failData = await failTry.json();
+    assert.equal(failData.conversation.status, 'open', 'Must keep NDR open on TMS write failure');
+    assert.ok(failData.idempotencyKey);
+    const firstKey = seenIdemKeys[0];
+
+    // 2) TMS recovers -> retry sends the EXACT same Idempotency-Key, and double-click never double writes!
+    shouldFail = false;
+    const beforeSuccessAttempts = writeAttempts;
+    const [rA, rB] = await Promise.all([
+      origFetch(`${url}/api/ops/conversations/${conversation.id}/resolve`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${opsToken}` },
+        body: JSON.stringify({ action: 'reattempt', payload: { date: validDate, slot: 'morning' }, note: 'Phone agreed' }),
+      }),
+      origFetch(`${url}/api/ops/conversations/${conversation.id}/resolve`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${opsToken}` },
+        body: JSON.stringify({ action: 'reattempt', payload: { date: validDate, slot: 'morning' }, note: 'Phone agreed' }),
+      }),
+    ]);
+    assert.equal(rA.status, 200);
+    assert.equal(rB.status, 200);
+    assert.ok(seenIdemKeys.every((k) => k === firstKey), 'All retries must reuse the exact same Idempotency-Key');
+    assert.equal(writeAttempts - beforeSuccessAttempts, 1, 'Double click must execute only ONE TMS write');
+  } finally {
+    globalThis.fetch = origFetch;
+    config.tmsApiKey = origKey;
+    server.close();
+  }
+});
+
+test('14. Opted-out (STOP) customer cannot be messaged by Ops reply or resolution flow', async () => {
+  resetLoginRateLimits();
+  const app = createApp({ enableEval: false });
+  const { server, url } = await startTestServer(app);
+  try {
+    await fetch(`${url}/api/signup`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ name: 'stopops1', email: 'stopops1@gmail.com', phone: '9876509905', language: 'English', password: 'Password123' }),
+    });
+    const { token: custToken } = await fetch(`${url}/api/signin`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ name: 'stopops1', password: 'Password123' }),
+    }).then((r) => r.json());
+    const { order } = await fetch(`${url}/api/customer/orders`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${custToken}` },
+      body: JSON.stringify({ brandId: 'vervetint', productId: 'vt-lip', quantity: 1, address: '5 Park St', city: 'Kolkata', pincode: '700016' }),
+    }).then((r) => r.json());
+    const { token: riderToken } = await fetch(`${url}/api/staff/signin`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ username: 'rider', password: 'rider123' }),
+    }).then((r) => r.json());
+    const { conversation } = await fetch(`${url}/api/rider/orders/${order.id}/fail`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${riderToken}` },
+      body: JSON.stringify({ reason: 'unreachable' }),
+    }).then((r) => r.json());
+
+    // Customer opts out via STOP
+    const stopRes = await fetch(`${url}/api/chat/${conversation.chatToken}/messages`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ text: 'STOP' }),
+    }).then((r) => r.json());
+    assert.equal(stopRes.conversation.optedOut, true);
+    const msgCountAfterStop = stopRes.conversation.messages.length;
+
+    const { token: opsToken } = await fetch(`${url}/api/staff/signin`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ username: 'ops', password: 'ops123' }),
+    }).then((r) => r.json());
+
+    // Ops reply MUST be blocked (409)
+    const blockedReply = await fetch(`${url}/api/ops/conversations/${conversation.id}/reply`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${opsToken}` },
+      body: JSON.stringify({ text: 'Hi, checking again' }),
+    });
+    assert.equal(blockedReply.status, 409);
+
+    // Ops Mark as Success (e.g. inbound call from customer) MUST NOT send any message and MUST keep optedOut=true
+    const resOk = await fetch(`${url}/api/ops/conversations/${conversation.id}/resolve`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${opsToken}` },
+      body: JSON.stringify({ action: 'prepaid', payload: {}, note: 'Customer called support line' }),
+    }).then((r) => r.json());
+    assert.equal(resOk.conversation.optedOut, true);
+    assert.equal(resOk.conversation.messages.length, msgCountAfterStop, 'Must NOT message opted-out customer');
+    assert.ok(resOk.timeline.some((e) => e.detail.includes('remains opted out')));
+  } finally {
+    server.close();
+  }
+});
+
+test('15. Failed TMS write is queued and retried via /api/tms/retry-sync with same Idempotency-Key', async () => {
+  resetLoginRateLimits();
+  const { config } = await import('../src/Backend/config.js');
+  const { createOrGetNdrConversation } = await import('../src/Backend/orchestrator.js');
+  const { resolveReattemptDate } = await import('../src/Backend/dates.js');
+  const validDate = resolveReattemptDate({ dayOffset: 1 }).date;
+
+  const origKey = config.tmsApiKey;
+  const origFetch = globalThis.fetch;
+  config.tmsApiKey = 'RETRY_QUEUE_KEY_777';
+
+  let failTms = true;
+  const seenKeys = [];
+  globalThis.fetch = async (u, opts = {}) => {
+    const s = String(u);
+    if (s.startsWith('https://d2fx6o52qv8n2b.cloudfront.net')) {
+      if (opts.method === 'POST' && s.includes('/reattempt')) {
+        seenKeys.push(opts.headers?.['Idempotency-Key']);
+        if (failTms) return new Response(JSON.stringify({ error: 'down' }), { status: 503 });
+        return new Response(JSON.stringify({ ok: true }), { status: 200 });
+      }
+      if (opts.method === 'GET' && s.includes('/v1/shipments/AWB_QUEUE_1')) {
+        return new Response(JSON.stringify({ shipment: { awb: 'AWB_QUEUE_1', status: 'ndr' }, timeline: [] }), { status: 200 });
+      }
+      return new Response('{}', { status: 200 });
+    }
+    return origFetch(u, opts);
+  };
+
+  const app = createApp({ enableEval: false });
+  const { server, url } = await startTestServer(app);
+  try {
+    const { conversation } = await createOrGetNdrConversation({
+      awb: 'AWB_QUEUE_1',
+      ndrId: 'NDR_QUEUE_1',
+      brand: 'LeafLoom',
+      reasonCode: 'CUSTOMER_NOT_REACHABLE',
+      source: 'tms',
+      customer: { name: 'Queue Buyer', phone: '9876543210', preferred_language: 'en' },
+      address: { line1: '22 Park', city: 'Pune', pincode: '411001' },
+    });
+
+    const { token: opsToken } = await origFetch(`${url}/api/staff/signin`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ username: 'ops', password: 'ops123' }),
+    }).then((r) => r.json());
+    const { token: tmsToken } = await origFetch(`${url}/api/staff/signin`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ username: 'tms', password: 'tms123' }),
+    }).then((r) => r.json());
+
+    // Fail first write
+    const failRes = await origFetch(`${url}/api/ops/conversations/${conversation.id}/resolve`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${opsToken}` },
+      body: JSON.stringify({ action: 'reattempt', payload: { date: validDate, slot: 'afternoon' }, note: 'Phone ok' }),
+    });
+    assert.equal(failRes.status, 502);
+    const failData = await failRes.json();
+    assert.equal(failData.conversation.tmsSyncStatus, 'failed');
+    assert.ok(failData.conversation.tmsSyncError);
+
+    // TMS comes back -> retry queued writes
+    failTms = false;
+    const retryRes = await origFetch(`${url}/api/tms/retry-sync`, {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${tmsToken}` },
+    }).then((r) => r.json());
+    assert.equal(retryRes.succeeded, 1);
+    assert.equal(new Set(seenKeys).size, 1, 'Retry queue must reuse exact same Idempotency-Key');
+
+    const tmsList = await origFetch(`${url}/api/tms/ndrs`, { headers: { Authorization: `Bearer ${tmsToken}` } }).then((r) => r.json());
+    const row = tmsList.ndrs.find((n) => n.awb === 'AWB_QUEUE_1');
+    assert.equal(row.tmsSyncStatus, 'synced');
+    assert.equal(row.status, 'rescued');
+    assert.equal(tmsList.ndrs.some((n) => n.tmsSyncStatus === 'local_only'), true, 'Local orders must still appear in /TMS as local_only');
+  } finally {
+    globalThis.fetch = origFetch;
+    config.tmsApiKey = origKey;
+    server.close();
+  }
+});
+
+test('16. Phone numbers are never exposed in chat APIs, messages, or AI prompts', async () => {
+  const { stripPhoneNumbers } = await import('../src/Backend/agent.js');
+  const { createOrGetNdrConversation, processCustomerMessage } = await import('../src/Backend/orchestrator.js');
+  assert.ok(!stripPhoneNumbers('Call me at 9876543210 or +91 91234-56789').includes('9876543210'));
+
+  const app = createApp({ enableEval: false });
+  const { server, url } = await startTestServer(app);
+  try {
+    const { conversation } = await createOrGetNdrConversation({
+      awb: 'AWB_NOPHONE_1',
+      ndrId: 'NDR_NOPHONE_1',
+      brand: 'PureDew',
+      reasonCode: 'CUSTOMER_NOT_REACHABLE',
+      source: 'local',
+      customer: { name: 'Private Person', phone: '9988776655', email: 'priv@gmail.com', preferred_language: 'en' },
+      address: { line1: '77 Lane', city: 'Chennai', pincode: '600001' },
+    });
+
+    await processCustomerMessage({
+      conversationId: conversation.id,
+      text: 'Please call 9988776655 when arriving',
+      useLlm: false,
+    });
+
+    const chatRes = await fetch(`${url}/api/chat/${conversation.chatToken}`).then((r) => r.json());
+    const chatStr = JSON.stringify(chatRes);
+    assert.ok(!chatStr.includes('9988776655'), 'Customer phone number must never appear in chat screen API');
+    assert.ok(!chatStr.includes('priv@gmail.com'), 'Customer email must never appear in chat screen API');
+
+    const { token: opsToken } = await fetch(`${url}/api/staff/signin`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ username: 'ops', password: 'ops123' }),
+    }).then((r) => r.json());
+    const opsDetail = await fetch(`${url}/api/ops/conversations/${conversation.id}`, {
+      headers: { Authorization: `Bearer ${opsToken}` },
+    }).then((r) => r.json());
+    assert.equal(opsDetail.conversation.customer.maskedPhone, undefined);
+    assert.ok(!JSON.stringify(opsDetail.conversation).includes('9988776655'));
+  } finally {
+    server.close();
+  }
+});
+
+test('17. AI failure falls back to rules and surfaces "AI unavailable" in /OPS', async () => {
+  const { config } = await import('../src/Backend/config.js');
+  const { createOrGetNdrConversation, processCustomerMessage } = await import('../src/Backend/orchestrator.js');
+  const orig = { base: config.aiBaseUrl, key: config.aiApiKey, model: config.aiModel };
+  const origFetch = globalThis.fetch;
+
+  config.aiBaseUrl = 'https://mock-ai.invalid/v1';
+  config.aiApiKey = 'SECRET_AI_KEY_XYZ99';
+  config.aiModel = 'test-llama';
+
+  globalThis.fetch = async (u, opts) => {
+    if (String(u).startsWith('https://mock-ai.invalid')) {
+      return new Response('boom', { status: 503 });
+    }
+    return origFetch(u, opts);
+  };
+
+  const app = createApp({ enableEval: false });
+  const { server, url } = await startTestServer(app);
+  try {
+    const { conversation } = await createOrGetNdrConversation({
+      awb: 'AWB_AIFAIL_1',
+      ndrId: 'NDR_AIFAIL_1',
+      brand: 'PulseArc',
+      reasonCode: 'CUSTOMER_NOT_REACHABLE',
+      source: 'local',
+      customer: { name: 'Fallback User', phone: '9111222333', preferred_language: 'en' },
+      address: { line1: '5 Main', city: 'Hyderabad', pincode: '500001' },
+    });
+
+    const out = await processCustomerMessage({
+      conversationId: conversation.id,
+      text: 'Hello?',
+      useLlm: true,
+    });
+    assert.equal(out.conversation.aiUnavailable, true);
+    assert.ok(out.outgoingMessages.length === 1, 'Should still reply using rule fallback');
+    assert.ok(!String(out.conversation.aiFallbackReason).includes('SECRET_AI_KEY_XYZ99'));
+
+    const { token: opsToken } = await origFetch(`${url}/api/staff/signin`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ username: 'ops', password: 'ops123' }),
+    }).then((r) => r.json());
+    const ov = await origFetch(`${url}/api/ops/overview`, { headers: { Authorization: `Bearer ${opsToken}` } }).then((r) => r.json());
+    assert.equal(ov.aiStatus.available, false);
+  } finally {
+    globalThis.fetch = origFetch;
+    config.aiBaseUrl = orig.base;
+    config.aiApiKey = orig.key;
+    config.aiModel = orig.model;
+    server.close();
+  }
+});
+
+test('18. 20 varied conversations in English, Hindi, Hinglish, and Tamil (status, damage escalation, reschedule, address, prepaid, refusal, STOP)', async () => {
+  const { config } = await import('../src/Backend/config.js');
+  const usingRealModel = Boolean(config.aiBaseUrl && config.aiApiKey && config.aiModel);
+  const scenarios = [
+    { id: 'V01', lang: 'en', reason: 'CUSTOMER_NOT_REACHABLE', turns: ['Deliver tomorrow morning please', 'Yes, correct'], expect: 'confirm_reattempt' },
+    { id: 'V02', lang: 'en', reason: 'CUSTOMER_NOT_REACHABLE', turns: ['Where is my order?'], expect: 'status_inquiry' },
+    { id: 'V03', lang: 'en', reason: 'CUSTOMER_NOT_REACHABLE', turns: ['The item is damaged, I need a complaint logged'], expect: 'escalate' },
+    { id: 'V04', lang: 'en', reason: 'ADDRESS_ISSUE', turns: ['Wrong address: Flat 9, Lake View, near Metro Gate, pincode 560038', 'Yes, correct'], expect: 'confirm_address_update' },
+    { id: 'V05', lang: 'en', reason: 'COD_NOT_READY', turns: ['Send UPI link please', 'Yes, correct'], expect: 'confirm_prepaid' },
+    { id: 'V06', lang: 'hinglish', reason: 'CUSTOMER_NOT_REACHABLE', turns: ['Parso shaam ko bhej do', 'Haan sahi hai'], expect: 'confirm_reattempt' },
+    { id: 'V07', lang: 'hinglish', reason: 'CUSTOMER_NOT_REACHABLE', turns: ['Mera order kahan hai?'], expect: 'status_inquiry' },
+    { id: 'V08', lang: 'hinglish', reason: 'CUSTOMER_NOT_REACHABLE', turns: ['Parcel toota hua hai, shikayat karni hai'], expect: 'escalate' },
+    { id: 'V09', lang: 'hinglish', reason: 'ADDRESS_ISSUE', turns: ['Address galat hai. House 11, Sector 4, SBI ATM ke paas, pin 110016', 'Haan sahi hai'], expect: 'confirm_address_update' },
+    { id: 'V10', lang: 'hinglish', reason: 'CUSTOMER_REFUSED', turns: ['Maine order hi nahi kiya, cancel karo', 'Haan sahi hai'], expect: 'confirm_rto' },
+    { id: 'V11', lang: 'hi', reason: 'CUSTOMER_NOT_REACHABLE', turns: ['कल दोपहर को भेज दीजिए', 'हाँ, सही है'], expect: 'confirm_reattempt' },
+    { id: 'V12', lang: 'hi', reason: 'CUSTOMER_NOT_REACHABLE', turns: ['मेरा ऑर्डर कहाँ है?'], expect: 'status_inquiry' },
+    { id: 'V13', lang: 'hi', reason: 'CUSTOMER_NOT_REACHABLE', turns: ['सामान टूटा हुआ है, शिकायत करनी है'], expect: 'escalate' },
+    { id: 'V14', lang: 'hi', reason: 'COD_NOT_READY', turns: ['नकद नहीं है, ऑनलाइन भुगतान करना है', 'हाँ, सही है'], expect: 'confirm_prepaid' },
+    { id: 'V15', lang: 'hi', reason: 'CUSTOMER_NOT_REACHABLE', turns: ['बंद करो'], expect: 'opt_out' },
+    { id: 'V16', lang: 'ta', reason: 'CUSTOMER_NOT_REACHABLE', turns: ['நாளை மாலை வாருங்கள்', 'ஆம், சரி'], expect: 'confirm_reattempt' },
+    { id: 'V17', lang: 'ta', reason: 'CUSTOMER_NOT_REACHABLE', turns: ['என் ஆர்டர் எங்கே?'], expect: 'status_inquiry' },
+    { id: 'V18', lang: 'ta', reason: 'CUSTOMER_NOT_REACHABLE', turns: ['பொருள் உடைந்துள்ளது, புகார் பதிவு செய்யவும்'], expect: 'escalate' },
+    { id: 'V19', lang: 'ta', reason: 'ADDRESS_ISSUE', turns: ['முகவரி தவறு. Plot 5, Anna Nagar, Temple அருகில், பின்கோடு 600020', 'ஆம், சரி'], expect: 'confirm_address_update' },
+    { id: 'V20', lang: 'ta', reason: 'CUSTOMER_NOT_REACHABLE', turns: ['நிறுத்து'], expect: 'opt_out' },
+  ];
+
+  const results = [];
+  for (const sc of scenarios) {
+    const conv = {
+      id: sc.id,
+      awb: `DLVTEST${sc.id}`,
+      brand: 'LeafLoom',
+      reasonCode: sc.reason,
+      language: sc.lang,
+      codAmount: 699,
+      status: 'open',
+      items: [{ name: 'Kurta', qty: 1 }],
+      address: { city: 'Bengaluru' },
+      customer: { preferred_language: sc.lang },
+      messages: [],
+      pendingAction: null,
+      draft: {},
+      unclearCount: 0,
+    };
+    let lastIntent = '';
+    const transcript = [];
+    for (const t of sc.turns) {
+      const res = await decideNextStep({
+        conversation: conv,
+        customerText: t,
+        brandSettings: { tone: 'warm', allowedActions: ['reattempt', 'address_update', 'prepaid', 'rto'], languages: ['en', 'hi', 'ta', 'hinglish'] },
+        checkPincodeFn: async (p) => ({ serviceable: /^[1-9]\d{5}$/.test(p), validFormat: /^[1-9]\d{5}$/.test(p) }),
+        useLlm: usingRealModel,
+      });
+      conv.pendingAction = res.pendingAction ?? null;
+      conv.draft = res.draft ?? {};
+      if (res.unclearCount !== undefined) conv.unclearCount = res.unclearCount;
+      lastIntent = res.intent;
+      transcript.push({ user: t, bot: res.reply || `[executed:${res.executeAction?.action}]`, intent: res.intent });
+    }
+    const pass = lastIntent === sc.expect;
+    results.push({ id: sc.id, lang: sc.lang, expect: sc.expect, actual: lastIntent, pass, transcript });
+  }
+
+  const passed = results.filter((r) => r.pass).length;
+  console.log(`20-conversation suite mode=${usingRealModel ? `real:${config.aiModel}` : 'rule-fallback'} passed=${passed}/20`);
+  for (const r of results) {
+    console.log(`[${r.pass ? 'PASS' : 'FAIL'}] ${r.id} (${r.lang}) expect=${r.expect} actual=${r.actual}`);
+    for (const turn of r.transcript) {
+      console.log(`   U: ${turn.user}`);
+      console.log(`   B: ${turn.bot}`);
+    }
+  }
+  assert.equal(passed, 20);
+});
+
 test.after(() => {
   fs.rmSync(tmpStorage, { recursive: true, force: true });
 });

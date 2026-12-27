@@ -44,13 +44,28 @@ export default function TmsPortal({ onNavigate }) {
     }
   }
 
+  async function retryQueued() {
+    setBusy(true);
+    setError('');
+    setNotice('');
+    try {
+      const res = await apiFetch('/tms/retry-sync', { method: 'POST', scope: 'tms' });
+      setNotice(`Retried ${res.attempted} write(s): ${res.succeeded} synced, ${res.failed} failed.`);
+      await loadNdrs();
+    } catch (err) {
+      setError(err.message);
+    } finally {
+      setBusy(false);
+    }
+  }
+
   async function syncSandbox() {
     setBusy(true);
     setError('');
     setNotice('');
     try {
-      const res = await apiFetch('/tms/sync', { method: 'POST', scope: 'tms', body: { maxPages: 2 } });
-      setNotice(`Synced ${res.fetched} open NDRs from TMS sandbox (${res.created} new chats created).`);
+      const res = await apiFetch('/tms/sync', { method: 'POST', scope: 'tms', body: { maxPages: 50 } });
+      setNotice(`Synced ${res.fetched} NDRs (${res.created} new${res.errors ? `, ${res.errors} failed` : ''}).`);
       await loadNdrs();
     } catch (err) {
       setError(err.message);
@@ -79,8 +94,7 @@ export default function TmsPortal({ onNavigate }) {
     return (
       <StaffLogin
         role="tms"
-        title="TMS Console (/TMS)"
-        subtitle="Review NDR reports sorted by age, sync the TMS sandbox, and inspect write-back timelines."
+        title="TMS Console"
         demoUser="tms"
         demoPass="tms123"
         onSuccess={setUser}
@@ -99,8 +113,7 @@ export default function TmsPortal({ onNavigate }) {
       <header className="portal-header">
         <div className="portal-brand">
           <div>
-            <h1>TMS Console (/TMS)</h1>
-            <span>Signed in as {user.name} · Sorted oldest-first by age</span>
+            <h1>TMS Console</h1>
           </div>
         </div>
         <div className="portal-header-actions">
@@ -117,17 +130,13 @@ export default function TmsPortal({ onNavigate }) {
 
         <div className="card" style={{ marginBottom: 16 }}>
           <div className="section-heading">
-            <div>
-              <h3>TMS Sandbox Connection</h3>
-              <p className="muted-note">
-                {statusInfo?.tmsConfigured
-                  ? `Connected to ${statusInfo.tmsBaseUrl} (rate limit 30 req/min/key, Idempotency-Key enabled)`
-                  : 'TMS_API_KEY not set in App/.env — local shop NDRs work; add a sandbox key to sync live TMS NDRs.'}
-              </p>
-            </div>
+            <h3>TMS Sandbox</h3>
             <div className="action-row">
+              <button type="button" className="btn-ghost-sm" disabled={busy || !statusInfo?.tmsConfigured} onClick={retryQueued}>
+                Retry Failed Writes
+              </button>
               <button type="button" className="btn-dark-sm" disabled={busy || !statusInfo?.tmsConfigured} onClick={syncSandbox}>
-                Sync Sandbox NDRs
+                Sync All NDRs
               </button>
             </div>
           </div>
@@ -185,8 +194,8 @@ export default function TmsPortal({ onNavigate }) {
                   <th>AWB / NDR</th>
                   <th>Brand</th>
                   <th>Reason</th>
-                  <th>Outcome / Changes</th>
-                  <th>Source</th>
+                  <th>Outcome</th>
+                  <th>TMS Sync</th>
                   <th>Actions</th>
                 </tr>
               </thead>
@@ -198,17 +207,39 @@ export default function TmsPortal({ onNavigate }) {
                     <td>{n.brand}</td>
                     <td>{n.reasonCode}</td>
                     <td>
-                      <span className={`badge ${n.status === 'rescued' ? 'badge-green' : n.status === 'failed' ? 'badge-red' : 'badge-amber'}`}>
+                      <span className={`badge ${n.status === 'rescued' ? (n.resolvedBy === 'ops' ? 'badge-blue' : 'badge-green') : n.status === 'failed' ? 'badge-red' : 'badge-amber'}`}>
                         {n.outcome || n.status}
                       </span>
+                      {n.status === 'rescued' && (
+                        <div style={{ marginTop: 4 }}>
+                          <span className={`badge ${n.resolvedBy === 'ops' ? 'badge-blue' : 'badge-green'}`}>
+                            {n.resolvedBy === 'ops' ? 'Resolved by Ops' : 'Chatbot'}
+                          </span>
+                          {n.resolvedBy === 'ops' && n.resolvedByName && (
+                            <span className="muted-note"> ({n.resolvedByName})</span>
+                          )}
+                        </div>
+                      )}
                       {n.outcomePayload && (
                         <div className="muted-note">{JSON.stringify(n.outcomePayload)}</div>
                       )}
+                      {n.resolutionNote && (
+                        <div className="muted-note">Note: {n.resolutionNote}</div>
+                      )}
                     </td>
                     <td>
-                      <span className={`badge ${n.source === 'local' ? 'badge-local' : 'badge-green'}`}>
-                        {n.source === 'local' ? 'Local (not TMS)' : 'TMS Sandbox'}
-                      </span>
+                      {n.tmsSyncStatus === 'local_only' || n.source === 'local' ? (
+                        <span className="badge badge-local">Local only</span>
+                      ) : n.tmsSyncStatus === 'failed' ? (
+                        <>
+                          <span className="badge badge-red">Failed</span>
+                          {n.tmsSyncError && <div className="muted-note" style={{ color: '#991b1b' }}>{n.tmsSyncError}</div>}
+                        </>
+                      ) : n.tmsSyncStatus === 'pending' ? (
+                        <span className="badge badge-amber">Pending</span>
+                      ) : (
+                        <span className="badge badge-green">Synced</span>
+                      )}
                     </td>
                     <td>
                       <div className="action-row" onClick={(e) => e.stopPropagation()}>

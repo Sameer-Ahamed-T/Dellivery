@@ -33,8 +33,7 @@ export default function DeliveryPortal({ onNavigate }) {
     return (
       <StaffLogin
         role="rider"
-        title="Delivery Partner Portal"
-        subtitle="Mark deliveries complete or report a failed attempt to launch NDR rescue."
+        title="Rider App"
         demoUser="rider"
         demoPass="rider123"
         onSuccess={setUser}
@@ -92,8 +91,7 @@ export default function DeliveryPortal({ onNavigate }) {
       <header className="portal-header">
         <div className="portal-brand">
           <div>
-            <h1>Rider App (/deliveryperson)</h1>
-            <span>Signed in as {user.name} · Local shop deliveries</span>
+            <h1>Rider App</h1>
           </div>
         </div>
         <div className="portal-header-actions">

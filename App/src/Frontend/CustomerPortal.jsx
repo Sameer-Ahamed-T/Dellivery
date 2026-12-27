@@ -107,7 +107,6 @@ export default function CustomerPortal({ user, onSignOut, onNavigate }) {
           <BrandLogo brand="LeafLoom" size={38} />
           <div>
             <h1>Dellivery Shop</h1>
-            <span>Signed in as {user.name} · Preferred: {user.language}</span>
           </div>
         </div>
         <div className="portal-header-actions">
@@ -159,7 +158,7 @@ export default function CustomerPortal({ user, onSignOut, onNavigate }) {
                       <span className="badge badge-green">{brand.category}</span>
                     </div>
                   </div>
-                  <p>{brand.tagline}</p>
+                  <p className="muted-note">{brand.category}</p>
                 </button>
               ))}
             </div>
@@ -170,8 +169,7 @@ export default function CustomerPortal({ user, onSignOut, onNavigate }) {
                   <div style={{ display: 'flex', alignItems: 'center', gap: 12 }}>
                     <BrandLogo brand={selectedBrand.name} size={40} />
                     <div>
-                      <h2>{selectedBrand.name} Products</h2>
-                      <p className="muted-note">Original sample brand · Cash on Delivery orders stay local (not in TMS sandbox)</p>
+                      <h2>{selectedBrand.name}</h2>
                     </div>
                   </div>
                 </div>
@@ -354,7 +352,6 @@ export default function CustomerPortal({ user, onSignOut, onNavigate }) {
                 <div className="section-heading">
                   <div>
                     <h3>Rescue Chat — {activeConv.awb}</h3>
-                    <span className="muted-note">{activeConv.brand} · {activeConv.reasonCode} · {activeConv.language}</span>
                   </div>
                   <a className="btn-ghost-sm" href={activeConv.chatUrl} target="_blank" rel="noreferrer">
                     Open WhatsApp View

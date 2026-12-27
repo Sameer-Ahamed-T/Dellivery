@@ -71,10 +71,9 @@ export default function BrandSettings() {
 
   return (
     <div>
-      <div className="section-heading">
+        <div className="section-heading">
         <div>
-          <h2>Per-Brand Agent Settings</h2>
-          <p className="muted-note">Tone, allowed actions, and languages are stored in brands.json and enforced on every agent turn.</p>
+          <h2>Brand Settings</h2>
         </div>
       </div>
 
